@@ -1,3 +1,11 @@
+OpenJamboree (next, not released) - Super Mario Party Jamboree 1.1.0 on SwitchRecomp 0.4.1
+
+- macOS on Apple Silicon, work in progress and not playable yet: the game builds and starts on a Mac (window,
+  keyboard, controllers and sound), but there is no Mac renderer yet, so the window stays black after the startup
+  screen. Windows and Linux are unchanged.
+- The game code is recompiled once on the next Play (the way its memory barriers are written changed; Windows and
+  Linux behave the same as before).
+
 OpenJamboree 1.0.7 (2026-12-07) - Super Mario Party Jamboree 1.1.0 on SwitchRecomp 0.4.1
 
 - Widescreen: F1 > Graphics > Aspect ratio picks 16:10, 21:9, 32:9 or the window's shape (`aspect_ratio=` in the

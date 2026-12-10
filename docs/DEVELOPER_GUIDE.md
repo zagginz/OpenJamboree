@@ -35,6 +35,24 @@ sudo apt install build-essential gcc python3 \
 - `libegl-dev` and Mesa (llvmpipe): offscreen replay of captured shaders (section 5.4).
 - `wine` (optional): runs the Windows build to check it starts.
 
+### macOS (Apple Silicon, in development)
+
+```sh
+xcode-select --install          # clang and the Metal shader compiler
+brew install sdl3 sdl2-compat opus libvpx
+```
+
+- `sdl3`: the window, keyboard and controllers of the `sdl` backend (`runtime/backend_sdl.m`), which shows the
+  image with Metal.
+- `sdl2-compat`: audio output (`runtime/audio.c` loads SDL2 at run time, as on Linux).
+- `opus`, `libvpx`: their static libraries are linked into the runtime (hwopus and the VP9 movies). OpenH264 isn't
+  set up on macOS yet, so the H.264 intro movie is off (`SWR_NO_H264`).
+- The .NET SDK (10 or newer) for the start screen's `info`/`extract`, which unpack a `.nsp` (see section 2).
+
+The game boots, runs its threads and services and submits GPU work, but there is no GPU renderer on macOS yet: the
+OpenGL one needs 4.3 and macOS stops at 4.1. A Metal renderer is being written (`docs/JAMBOREE_PORT.md` bug 41 and
+section 8). Until then nothing the game draws reaches the window.
+
 ### Windows
 
 Run `recompiler\Install.bat`. It downloads Python 3.14 (NuGet) and GCC (conda-forge) into `deps/` and checks
@@ -53,7 +71,24 @@ python3 recompiler/switchrecomp.py --build-runtime --target win64 --backend win3
 python3 recompiler/switchrecomp.py --build-runtime --target linux --backend headless --cc gcc
 python3 recompiler/switchrecomp.py --build-runtime --target win64 --backend headless --cc x86_64-w64-mingw32-gcc
 # outputs: recompiler/bin/runtime_linux_x11, runtime_win64_win32.exe, runtime_*_headless[.exe]
+
+# macOS (on the Mac itself, with clang; --target/--cc are found by themselves)
+python3 recompiler/switchrecomp.py --build-runtime --backend sdl        # recompiler/bin/runtime_macos_sdl
+python3 recompiler/switchrecomp.py --build-runtime --backend headless   # recompiler/bin/runtime_macos_headless
 ```
+
+On macOS the game is unpacked and recompiled by hand for now (there is no start screen there yet). From the repo
+folder, with the dump next to it (`../exefs`, `../romfs`) or unpacked there from a `.nsp`:
+```sh
+dotnet build launcher/app -f net10.0 -c Release -p:EnableWindowsTargeting=true -o _work/launcher
+dotnet _work/launcher/OpenJamboree.dll extract --keys <prod.keys> --title 0100965017338000 --out .. <game.nsp>
+python3 recompiler/switchrecomp.py .. --link -o Jamboree --outdir _work/mac/game --cc clang \
+    --runtime recompiler/bin/runtime_macos_sdl          # about 3 minutes on an M4 Pro
+```
+Set `game_dump=` in `_work/mac/game/Jamboree.ini` to the dump's absolute path. `tools/dev/run.sh` is the macOS
+`run.ps1`: `-s` seconds, `-t` tag, `-k "ms:hex,..."` Switch buttons (`0x400` +, `0xC0` L+R), `-f` foreground; the
+last image goes to `_work/shots/<tag>.png`. It runs in background mode (hidden window, muted, input ignored) unless
+`-f` is given.
 
 A game folder holds `<Game>` (or `<Game>.exe`), which is a copy of the runtime, plus `<Game>_code.so` /
 `<Game>_code.dll` (the recompiled game), `<Game>_data/`, `<Game>.ini` and `<Game>.log`.
@@ -173,7 +208,7 @@ Regression checks (builds, unit tests, homebrew GPU tests, games) are in REGRESS
 | `runtime/shader_proc.c` | Optional helper process that compiles shaders (Intel crash isolation) |
 | `runtime/astc.c`, `bcn/` | Texture decoders |
 | `runtime/audio.c` | audren mixer, audout, output (waveOut / SDL2) |
-| `runtime/backend_win32.c`, `backend_x11.c`, `backend_headless.c` | Window, input, F-key menus |
+| `runtime/backend_win32.c`, `backend_x11.c`, `backend_sdl.m` (macOS), `backend_headless.c` | Window, input, F-key menus |
 | `runtime/settings_ui.c` | F1 settings menu (Controls and Graphics tabs): options, input, and its image (Hind through `runtime/stb/stb_truetype.h`), which `gpu_gl.c` blends over the game |
 | `runtime/lsfg.c` | Lossless Scaling frame generation integration |
 | `tools/get_deps.py`, `recompiler/Install.bat` | the pinned, hash-checked downloads into `deps/` (GCC, Python, SDL) |

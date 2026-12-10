@@ -5,7 +5,7 @@ The runtime source in `runtime/` is patched here; every change is in git (`git l
 
 ## 1. Status
 
-Last updated 2026-12-07. Keep this table current with every change (see `AGENTS.md`).
+Last updated 2026-12-10. Keep this table current with every change (see `AGENTS.md`).
 
 | Area | State |
 | --- | --- |
@@ -47,6 +47,7 @@ Last updated 2026-12-07. Keep this table current with every change (see `AGENTS.
 | In-game settings (F1) | **F1** opens one settings menu, drawn by the renderer inside the game window on Windows and Linux. It reopens on the tab used last, and Q/E, Tab, L/R or a click switch tabs. Controls: right stick from the mouse or IJKL, mouse direction and sensitivity (Windows), smooth audio slowdown, and the key list. Graphics: resolution scale (25-400%), dynamic resolution and its lowest scale, texture filtering, shadows, the FPS limit (30, 60, 90, 120 or unlimited) and an FPS counter. Changes apply immediately and are saved to the `.ini`. Scales that don't fit in free video memory are refused. The owner confirmed the in-game Graphics panel (M14, M16). The Controls tab needs a check (M17), and Linux has only been compile-checked |
 | Widescreen (F1, `aspect_ratio=`) | 16:10, 21:9, 32:9 or the window's shape, changed live from F1. The 3D view widens and the HUD keeps its shape, centred (bugs 39-40). Some scenes show their edge at 32:9. Owner-confirmed in play (M21) |
 | Local Windows playtest builds | `tools/dev/playtest-build.ps1` installs a successful build when the game is closed and stages it while the game is running |
+| macOS (Apple Silicon) | **in development** (branch `feat/macos-arm64`, section 8 M): builds with clang, boots, runs 25 s without errors in background mode (about 1,000 images presented, audren mixing, SDL3 window with Metal, startup screen). No GPU renderer yet, so the images are only what the CPU writes (a grey clear). Bug 41 fixed the arm64 crashes |
 | Owner checks | M1-M10, M12, M13, M15, M17 and M18 pending. The owner confirmed M11 on the updated runtime, M20 (several controllers) and M21 (widescreen) (section 7) |
 
 Fastest path to a board with a save (keys): + skips the intro, Q+E at the title, A through the plaza, then in the
@@ -827,8 +828,32 @@ Keyboard (runtime defaults): arrows = D-pad, WASD = left stick, X/Space = A, Z =
   launcher's shared keys, replaced by per-game keys in 1.0.3 (#35). The RX 9070 XT review is the same crash as issue
   #32 (bug 34): AMD remains untested.
 
+### Bug 41: random crashes on Apple Silicon only (fixed: real acquire/release in the recompiled code)
+
+- Evidence: the first macOS runs (M4 Pro, background mode) crashed in 2 of 4 starts within 6 s, at different
+  places: a call to address 0 from `nn::bezel` code (`lr=8993680`) and a load through a pointer made of random
+  bytes (`2c32851a212d8755`) on another thread. The same build without a window ran longer without crashing, so
+  it depended on timing.
+- Cause: the recompiler wrote LDAR/LDAPR as a plain `volatile` load, STLR as a plain store followed by a full
+  fence, and DMB LD as a compiler-only barrier. On x86 the hardware orders those anyway, so Windows and Linux never
+  saw a problem. Apple Silicon reorders memory like the Switch: a store-release could become visible before the
+  writes in front of it, so another core saw a lock released or a queue entry published with its data not yet
+  there. `cpu.h` already had `LDAR_`/`STLR_`/`DMB_LD` for arm64 hosts, but `a64.py` didn't use them.
+- Fix: `a64.py` emits `LDAR_`, `STLR_` and `DMB_LD` (32,553 sites in Jamboree's code). On x86 they compile to the
+  same instructions as before (a `mov` load; a store with a full barrier); on arm64 they are `ldar`, `stlr` and
+  `dmb ishld`. After the recompile: 6 runs of 15 s and one of 25 s without a crash. The game code is recompiled
+  once on every platform because the generated C changed.
+
 ## 3. Features added
 
+- macOS on Apple Silicon (in development, branch `feat/macos-arm64`): the recompiler builds the game with clang
+  into `Jamboree_code.so` and an arm64 runtime (`--backend sdl`, the default on a Mac; `headless` also builds). The
+  `sdl` backend (`runtime/backend_sdl.m`) opens an SDL3 window with a Metal layer, reads the keyboard and SDL3
+  gamepads with the same keys and button positions as Windows and Linux, holds Esc 1.5 s to quit, and shows the
+  startup screen and the CPU-side image path with Metal. Audio goes through SDL2 (Homebrew's `sdl2-compat`), Opus
+  and VP9 through Homebrew's static `libopus.a`/`libvpx.a`. The platform layer (`plat.c`) handles 16 KB pages,
+  timed condition waits, the signal context, the sampling semaphore and dialogs (`osascript`, never in background
+  mode) the macOS way. `tools/dev/run.sh` is the macOS `run.ps1`. No GPU renderer yet: see section 8.
 - Widescreen (F1 Graphics: Aspect ratio, Widescreen HUD; `aspect_ratio=`, `wide_hud=`): the game still draws
   its 16:9 image, with wider cameras, and the window shows it stretched to 16:10, 21:9, 32:9 or the window's own
   shape. The recompiler turns the game's 16:9 constants into reads of a live value (`nxloader.TUNE_SITES`, checked
@@ -1077,6 +1102,7 @@ Everything seen in manual and scripted play goes here first, fixed or not, so no
 
 | Date | Where | What | State |
 | --- | --- | --- | --- |
+| 2026-12-10 | macOS first boot (background, M4 Pro, macOS 26.5) | The owner's 1.1.0 `.nsp` unpacked with the start screen's `net10.0` build (`extract`, LibHac) and recompiled with clang in about 3 minutes (554 units, 341 MB `Jamboree_code.so`). Headless and SDL3/Metal runtimes boot: modules load, RomFS (1,539 files), SDL2 audio, `video: Metal on Apple M4 Pro`. Before bug 41's fix, 2 of 4 SDL runs crashed within 6 s; after it, 7 runs of 15-25 s without a crash, about 1,000 images presented in 25 s, audren mixing 4 voices. The images are a grey clear: no GPU renderer on macOS yet. An error box once appeared during a background run (missing dump); dialogs are now skipped in background mode. | boots; no renderer yet |
 | 2026-12-07 | Widescreen with 1.0.6 merged (owner, then background) | Branch build rebuilt after main 1.0.6 (local multiplayer) was merged in: the runtime only changed, so the code DLL was kept. Background boot to a board intro, no errors. Owner playtest of that build: everything working, widescreen and several controllers (M21). | works (M21) |
 | 2026-12-06 | Widescreen (background, owner) | Owner: after switching back to 16:9 the board looked squeezed (Mario thin); fixed as bug 39. Owner asked for the HUD to keep its shape before shipping; fixed as bug 40. Background: 16:9 to 21:9 to 32:9 and back on Mega Wiggler's Tree Party, 3D and HUD at the right shape 2 s after each switch, no crash. At 32:9 some scenes (the minigame preview) show black past the level's edge, as on the emulator mod. | fixed; edges at 32:9 open |
 | 2026-12-03 | Release 1.0.3 (background) | Built from a fresh clone of `main` at a300468 (38.1 MB, 752 files, no game files, keys, logs or personal paths). Unzipped into an empty folder, `OpenJamboree.exe prepare` built the game from the owner's `.nsp` in 16 minutes, wrote `recompdata/setup.log`, and the marker says release `1.0.3`, game 1.1.0. The game booted into the intro movie in background mode, with the new log header (`build: OpenJamboree 1.0.3, game 1.1.0 (code 3d58c3215ca0e8e8)`) and no driver messages. GitHub's `digest` for the uploaded zip matched its local SHA-256 (4778272225b8...), and `OpenJamboree update` from that install reported "You have the latest version (1.0.3)". | works |
@@ -1180,6 +1206,20 @@ Review images are in `_work/save-library/review-2026-11-26` (local only, not com
 | M12 | Xbox and Switch board and balloon buttons | Switch between physical Xbox and Switch Pro pads while each menu is open. Check A for Dice Block or the balloon destination, X for Look Around, and Y for Board. | pending |
 
 ## 8. Next steps
+
+M. macOS (Apple Silicon), branch `feat/macos-arm64`. Done: platform layer, build, SDL3/Metal window, input, audio,
+   the startup screen, and the memory ordering of the recompiled code on arm64 hosts (bug 41). The game boots and
+   submits GPU work. Next, in order:
+   1. A Metal renderer (`runtime/gpu_metal.m`) behind the same interface as `gpu_gl.c` (the functions `gpu_nogl.c`
+      stubs): work queue and GPU thread, presenting guest framebuffers (`gpu_gl_present_buffer`), then the texture
+      cache and formats (BCn/ASTC are decoded on the CPU today and can be reused), render targets, fixed state
+      (blend, depth/stencil, raster), draws, constant buffers, then compute (QMD) and the readback rules of bug 34.
+   2. Shaders: keep `shader.c`'s GLSL and turn it into MSL through SPIR-V (glslang, then SPIRV-Cross's MSL backend,
+      whose headers are already in `runtime/spvc`). Cache the MSL and the Metal binary archive per shader hash.
+   3. The F1 settings panel, the FPS counter and F7 screenshots drawn by the Metal renderer.
+   4. OpenH264 for macOS (the intro movie), a start screen (the .NET `net10.0` target builds and unpacks a `.nsp`
+      already) and an `.app` bundle with SDL3/SDL2 inside.
+   5. More than one controller on macOS (one SDL3 gamepad for now) and motion.
 
 0. AMD: the mapped readback (1.0.4) still crashed on both cards. A log from a build with fix 2 (persistently mapped
    compute staging, bug 34) from game713 (RX 9070) or pretoleane (RX 7800 XT), issues #32/#47. If it still crashes,

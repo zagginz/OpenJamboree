@@ -5,6 +5,10 @@
 # recompiled game: <Game>.exe, <Game>_code.dll, <Game>_data/ (dump copy, saves), shader cache, logs
 games/
 *_code.dll
+*_code.so
+# built runtimes without an extension (Linux, macOS); runtime_version.txt stays tracked
+recompiler/bin/runtime_linux_*
+recompiler/bin/runtime_macos_*
 # the game's code translated to C
 *_build/
 *_data/

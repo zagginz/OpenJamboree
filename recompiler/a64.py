@@ -401,7 +401,7 @@ def _(g):
     if g.static:
         op2 = g.v('op2'); crm = g.v('CRm')
         if op2 == 6: return 'CBAR();'                 # ISB
-        if (crm & 3) == 1: return 'CBAR();'           # DMB/DSB ld-only
+        if (crm & 3) == 1: return 'DMB_LD();'         # DMB/DSB ld-only: a real barrier on arm64 hosts (cpu.h)
         return 'SWR_FENCE();'
     return 'SWR_FENCE();'
 
@@ -578,9 +578,10 @@ def _(g):
                     'c->x[%s]=%se0_; c->x[%s+1]=%se1_; }' % (rs, rs, g.XS('rn'), size + 2, rt, rt, rs, cast, rs, cast))
         if L: return '{ u64 v1_,v2_; ldxp(c,M,%s,%d,&v1_,&v2_); %s %s }' % (A, size, g.setX('rt', 'v1_'), g.setX('rt2', 'v2_'))
         return g.setW('rs', 'stxp(c,M,%s,%d,%s,%s)' % (A, size, g.X('rt'), g.X('rt2')))
-    if o2 and not o1:
-        if L: return g.setX('rt', '*(volatile %s*)MP(%s)' % (['u8', 'u16', 'u32', 'u64'][size], A))
-        return '{ %s(%s,%s); SWR_FENCE(); }' % (WR[size], A, g.X('rt'))
+    if o2 and not o1:   # LDAR/STLR: acquire/release through cpu.h, real ldar/stlr on arm64 hosts (x86 orders them anyway)
+        T = ['u8', 'u16', 'u32', 'u64'][size]
+        if L: return g.setX('rt', '(u64)LDAR_(%s,%s)' % (T, A))
+        return 'STLR_(%s,%s,%s);' % (T, A, g.X('rt'))
     # CAS, CASA, CASL, CASAL (LSE) in every size: Rs gets the old value, memory gets Rt when it held Rs
     if g.static and g.v('rt2') != 31: return None
     return g.setX('rs', 'swr_casv(M,%s,%d,%s,%s)' % (A, size, g.X('rs'), g.X('rt')))
@@ -589,7 +590,7 @@ def _(g):
 # LDAPR (ARMv8.3 RCpc): a load-acquire, LDAR's code
 @ins('LDAPR', 'xx 111000 101 11111 110000 xxxxx xxxxx', spec=('size',))
 def _(g):
-    return g.setX('rt', '*(volatile %s*)MP(%s)' % (['u8', 'u16', 'u32', 'u64'][g.v('size')], g.XS('rn')))
+    return g.setX('rt', '(u64)LDAR_(%s,%s)' % (['u8', 'u16', 'u32', 'u64'][g.v('size')], g.XS('rn')))
 
 
 # LSE atomics (ARMv8.1): LDADD LDCLR LDEOR LDSET LDSMAX LDSMIN LDUMAX LDUMIN (o3=0, opc) and SWP (o3=1, opc=0), with

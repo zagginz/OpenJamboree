@@ -60,3 +60,7 @@ void gpu_crash_note(void){}
 int g_opt_show_rt;   /* show_rt: no render targets to show without a renderer */
 
 void gpu_note_ext_write(const void* p, u64 len){ (void)p;(void)len; }
+
+/* the crash report asks the GL side for its state: there is none without a renderer */
+void glq_stall_report(char* out, size_t cap){ if(cap) snprintf(out,cap,"none (no renderer)"); }
+void gl_driver_messages(char* o, size_t n){ if(n) o[0]=0; }

@@ -54,5 +54,9 @@ void plat_mkdir_for(const char* path){
     *q=c; } }
 #ifndef _WIN32
 #include <pthread.h>
+#if defined(__APPLE__)
+void plat_thread_name(const char* n){ char b[64]; snprintf(b,sizeof b,"%s",n? n : ""); pthread_setname_np(b); }   /* macOS names only the calling thread */
+#else
 void plat_thread_name(const char* n){ char b[16]; snprintf(b,sizeof b,"%s",n? n : ""); pthread_setname_np(pthread_self(),b); }
+#endif
 #endif

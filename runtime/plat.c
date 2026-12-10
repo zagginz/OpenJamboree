@@ -17,6 +17,8 @@ static void cpu_name(char* o, int n){
   unsigned r[12]; if(__get_cpuid_max(0x80000000,NULL)<0x80000004) return;
   for(unsigned i=0;i<3;i++) __get_cpuid(0x80000002+i,&r[i*4],&r[i*4+1],&r[i*4+2],&r[i*4+3]);
   char b[49]; memcpy(b,r,48); b[48]=0; const char* s=b; while(*s==' ') s++; snprintf(o,n,"%s",s);
+#elif defined(__APPLE__)
+  { extern int sysctlbyname(const char*, void*, size_t*, void*, size_t); size_t l=(size_t)n; if(sysctlbyname("machdep.cpu.brand_string",o,&l,NULL,0)) o[0]=0; }   /* "Apple M4 Pro" */
 #endif
 }
 
@@ -500,7 +502,11 @@ void pm_lock(PMutex* m){ pthread_mutex_lock(&m->l); }
 
 void pm_unlock(PMutex* m){ pthread_mutex_unlock(&m->l); }
 
+#if defined(__APPLE__)
+void pc_init(PCond* c){ pthread_cond_init(&c->c,NULL); }   /* macOS: no pthread_condattr_setclock, pc_wait uses a relative wait */
+#else
 void pc_init(PCond* c){ pthread_condattr_t a; pthread_condattr_init(&a); pthread_condattr_setclock(&a,CLOCK_MONOTONIC); pthread_cond_init(&c->c,&a); }
+#endif
 
 void pc_signal(PCond* c){ pthread_cond_signal(&c->c); }
 
@@ -508,6 +514,9 @@ void pc_broadcast(PCond* c){ pthread_cond_broadcast(&c->c); }
 
 int pc_wait(PCond* c, PMutex* m, i64 ns){
   if(ns<0){ pthread_cond_wait(&c->c,&m->l); return 0; }
+#if defined(__APPLE__)
+  { struct timespec r={ns/1000000000,ns%1000000000}; return pthread_cond_timedwait_relative_np(&c->c,&m->l,&r)==ETIMEDOUT; }
+#endif
   struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); u64 t=(u64)ts.tv_sec*1000000000ull+ts.tv_nsec+(u64)ns;
   ts.tv_sec=t/1000000000ull; ts.tv_nsec=t%1000000000ull;
   return pthread_cond_timedwait(&c->c,&m->l,&ts)==ETIMEDOUT; }
@@ -546,8 +555,20 @@ int plat_ww_collect(u8* base, u64 size, void (*cb)(u64)){ (void)base; (void)size
 
 u8* plat_vm_reserve(u64 size){ void* p=mmap(NULL,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0); return p==MAP_FAILED? NULL : (u8*)p; }
 
+#if defined(__APPLE__)
+/* Apple Silicon has 16 KB pages and the guest maps 4 KB ones, while mprotect only takes whole host pages. a commit
+   covers every host page it touches (a little extra read/write memory is harmless); a decommit frees only the host
+   pages it covers whole and zeroes the 4 KB pieces at its edges, which another mapping may still share */
+static u64 host_pg(void){ static u64 pg; if(!pg) pg=(u64)sysconf(_SC_PAGESIZE); return pg; }
+void plat_vm_readonly(u8* p, u64 size){ u64 pg=host_pg(); uintptr_t a=(uintptr_t)p&~(pg-1), e=((uintptr_t)p+size+pg-1)&~(pg-1); mprotect((void*)a,e-a,PROT_READ); }
+int plat_vm_commit(u8* p, u64 size){ u64 pg=host_pg(); uintptr_t a=(uintptr_t)p&~(pg-1), e=((uintptr_t)p+size+pg-1)&~(pg-1); return mprotect((void*)a,e-a,PROT_READ|PROT_WRITE); }
+#else
 void plat_vm_readonly(u8* p, u64 size){ mprotect(p,size,PROT_READ); }
 int plat_vm_commit(u8* p, u64 size){ return mprotect(p,size,PROT_READ|PROT_WRITE); }
+#endif
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0   /* macOS: a plain hint, and the callers check that the address they got is the one they asked for */
+#endif
 /* renderer=vulkan (the NVN layer): the game's addresses become the host's. Linux keeps the exe and libraries far above
    128 GB, so the range is normally free; MAP_FIXED_NOREPLACE never takes over a mapping that is there */
 int plat_identity_early(void){
@@ -562,7 +583,16 @@ int plat_identity_early(void){
     else LOG("memory: page 0 mapped (NULL reads give 0)\n"); }
   g_identity_mem=1; return 1; }
 
+#if defined(__APPLE__)
+/* MADV_DONTNEED doesn't zero pages on macOS: map fresh pages over the range instead */
+void plat_vm_decommit(u8* p, u64 size){ u64 pg=host_pg(); uintptr_t s=(uintptr_t)p, e=s+size, a=(s+pg-1)&~(pg-1), b=e&~(pg-1);
+  if(a>=b){ memset(p,0,size); return; }   /* inside one host page: it stays committed, just zeroed */
+  if(s<a) memset(p,0,a-s);
+  if(b<e) memset((void*)b,0,e-b);
+  mmap((void*)a,b-a,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED,-1,0); }
+#else
 void plat_vm_decommit(u8* p, u64 size){ madvise(p,size,MADV_DONTNEED); mprotect(p,size,PROT_NONE); }
+#endif
 
 void* plat_dl_open(const char* path){ return dlopen(path,RTLD_NOW|RTLD_LOCAL); }
 
@@ -615,6 +645,8 @@ static void sighandler(int sig, siginfo_t* si, void* uc_){
 #if defined(__x86_64__)
   #include <ucontext.h>
   ucontext_t* uc=(ucontext_t*)uc_; pc=(void*)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__APPLE__) && defined(__aarch64__)
+  ucontext_t* uc=(ucontext_t*)uc_; pc=(void*)uc->uc_mcontext->__ss.__pc;
 #elif defined(__aarch64__)
   #include <ucontext.h>
   ucontext_t* uc=(ucontext_t*)uc_; pc=(void*)uc->uc_mcontext.pc;
@@ -635,6 +667,13 @@ extern char** environ;
 static void reap(void* p){ int st; waitpid((pid_t)(size_t)p,&st,0); }
 
 void plat_message(const char* text, int error, int wait){
+#if defined(__APPLE__)
+  { const char* bg=getenv("SWR_BACKGROUND"); if(bg && *bg=='1') return; }   /* test runs: the text is in the log only, no dialog in front of the user */
+  { /* osascript reads the text from argv, so it never has to be quoted into the script */
+    char* o[]={"osascript","-e","on run a","-e",error? "display alert \"OpenJamboree\" message (item 1 of a) as critical" : "display alert \"OpenJamboree\" message (item 1 of a)","-e","end run",(char*)text,NULL};
+    pid_t pid; if(posix_spawnp(&pid,o[0],NULL,NULL,o,environ)) return;
+    if(wait) reap((void*)(size_t)pid); else plat_thread(reap,(void*)(size_t)pid,1<<16); return; }
+#endif
   if(!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return;
   char* z[]={"zenity",error? "--error" : "--info","--no-markup","--no-wrap","--title=SwitchRecomp","--text",(char*)text,NULL};
   char* k[]={"kdialog","--title","SwitchRecomp",error? "--error" : "--msgbox",(char*)text,NULL};
@@ -654,30 +693,47 @@ void plat_prof_start(int boot){ (void)boot; }
 /* thread sampling on Linux (the stall report shows where a busy thread runs): the thread gets SIGPROF and its
    handler copies the interrupted pc out of the signal context */
 #include <pthread.h>
+#if defined(__APPLE__)
+#include <sys/ucontext.h>
+#include <mach/mach.h>
+/* macOS has no unnamed POSIX semaphores (sem_init fails): a Mach semaphore, whose signal is a plain kernel call and
+   so safe in the signal handler */
+typedef semaphore_t samp_sem_t;
+static void samp_sem_init(samp_sem_t* s){ semaphore_create(mach_task_self(),s,SYNC_POLICY_FIFO,0); }
+static void samp_sem_post(samp_sem_t* s){ semaphore_signal(*s); }
+static int samp_sem_wait50ms(samp_sem_t* s){ mach_timespec_t t={0,50000000}; return semaphore_timedwait(*s,t)==KERN_SUCCESS? 0 : -1; }
+#else
 #include <ucontext.h>
-#include <dlfcn.h>
 #include <semaphore.h>
+typedef sem_t samp_sem_t;
+static void samp_sem_init(samp_sem_t* s){ sem_init(s,0,0); }
+static void samp_sem_post(samp_sem_t* s){ sem_post(s); }
+static int samp_sem_wait50ms(samp_sem_t* s){ struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); ts.tv_nsec+=50000000; if(ts.tv_nsec>=1000000000){ ts.tv_sec++; ts.tv_nsec-=1000000000; } return sem_timedwait(s,&ts); }
+#endif
+#include <dlfcn.h>
 typedef struct { pthread_t t; } HostThread;
-static volatile u64 g_samp_pc; static sem_t g_samp_sem; static int g_samp_init; static pthread_mutex_t g_samp_lk=PTHREAD_MUTEX_INITIALIZER;
+static volatile u64 g_samp_pc; static samp_sem_t g_samp_sem; static int g_samp_init; static pthread_mutex_t g_samp_lk=PTHREAD_MUTEX_INITIALIZER;
 static void samp_handler(int s, siginfo_t* si, void* uc){ (void)s; (void)si;
 #if defined(__x86_64__)
   g_samp_pc=(u64)((ucontext_t*)uc)->uc_mcontext.gregs[REG_RIP];
+#elif defined(__APPLE__) && defined(__aarch64__)
+  g_samp_pc=(u64)((ucontext_t*)uc)->uc_mcontext->__ss.__pc;
 #elif defined(__aarch64__)
   g_samp_pc=(u64)((ucontext_t*)uc)->uc_mcontext.pc;
 #else
   (void)uc; g_samp_pc=0;
 #endif
-  sem_post(&g_samp_sem); }
+  samp_sem_post(&g_samp_sem); }
 void* plat_thread_self(void){ HostThread* h=malloc(sizeof *h); if(h) h->t=pthread_self(); return h; }
 
 void plat_thread_forget(void* h){ free(h); }
 
 int plat_thread_pc(void* hv, u64* pc){ HostThread* h=hv; if(!h) return 0;
   pthread_mutex_lock(&g_samp_lk);
-  if(!g_samp_init){ sem_init(&g_samp_sem,0,0); struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_sigaction=samp_handler; sa.sa_flags=SA_SIGINFO|SA_RESTART; sigaction(SIGPROF,&sa,NULL); g_samp_init=1; }
+  if(!g_samp_init){ samp_sem_init(&g_samp_sem); struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_sigaction=samp_handler; sa.sa_flags=SA_SIGINFO|SA_RESTART; sigaction(SIGPROF,&sa,NULL); g_samp_init=1; }
   g_samp_pc=0; int ok=0;
-  if(!pthread_kill(h->t,SIGPROF)){ struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); ts.tv_nsec+=50000000; if(ts.tv_nsec>=1000000000){ ts.tv_sec++; ts.tv_nsec-=1000000000; }
-    if(!sem_timedwait(&g_samp_sem,&ts)){ *pc=g_samp_pc; ok= g_samp_pc!=0; } }
+  if(!pthread_kill(h->t,SIGPROF)){
+    if(!samp_sem_wait50ms(&g_samp_sem)){ *pc=g_samp_pc; ok= g_samp_pc!=0; } }
   pthread_mutex_unlock(&g_samp_lk); return ok; }
 
 int plat_addr_module(u64 a, char* name, int n, u64* off){ Dl_info di; if(!dladdr((void*)(uintptr_t)a,&di) || !di.dli_fname) return 0;

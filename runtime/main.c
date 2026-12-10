@@ -592,8 +592,18 @@ void services_init(void){
   svc_core_init(); svc_hid_init(); svc_fs_init(); svc_vi_init(); nv_init(); svc_pl_init();
 }
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <limits.h>
+#include <stdlib.h>
+#endif
 static void split_path(const char* argv0){
   char p[1024]; strncpy(p,argv0?argv0:"",1023); p[1023]=0;
+#if defined(__APPLE__)
+  { /* macOS: the real path of the executable, so it works from any folder and inside an .app */
+    char e[1024]; uint32_t n=sizeof e; char r[PATH_MAX];
+    if(!_NSGetExecutablePath(e,&n) && realpath(e,r)){ strncpy(p,r,1023); p[1023]=0; } }
+#endif
   char* s1=strrchr(p,'/'), *s2=strrchr(p,'\\'), *s=s1>s2? s1 : s2;
   const char* base= s? s+1 : p;
   strncpy(g_exename,base,255); char* dot=strrchr(g_exename,'.'); if(dot && (!strcmp(dot,".exe")||!strcmp(dot,".EXE"))) *dot=0;
